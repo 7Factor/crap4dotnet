@@ -64,6 +64,68 @@ public sealed class GenericAndOverloadMatchingTests
     }
 
     [Fact]
+    public void MethodOfGenericClass_MicrosoftTypeParameterNames_TakesItsCoverage()
+    {
+        var result = MethodCoverageMatcher.Match(
+            [Source("Select", "(int)", className: "GenericExample<TKey, TValue>")],
+            [Cover("Select", "(System.Int32)", 1.0, className: "MyApp.GenericExample<TKey, TValue>")]);
+
+        result.Methods[0].Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void GenericParameterType_MicrosoftAngleBracketsWithoutArity_TakesItsCoverage()
+    {
+        var result = MethodCoverageMatcher.Match(
+            [Source("Load", "(IEnumerable<AppName>, Dictionary<string, int>)"), Source("Load", "(string)")],
+            [
+                Cover("Load",
+                    "(System.Collections.Generic.IEnumerable<MyApp.AppName>, System.Collections.Generic.Dictionary<System.String, System.Int32>)",
+                    0.5),
+                Cover("Load", "(System.String)", 1.0)
+            ]);
+
+        result.Methods[0].Coverage.Should().Be(0.5);
+        result.Methods[1].Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void NullableValueType_MicrosoftAngleBracketsWithoutArity_TakesItsCoverage()
+    {
+        var result = MethodCoverageMatcher.Match(
+            [Source("Find", "(int?)"), Source("Find", "(int)")],
+            [Cover("Find", "(System.Nullable<System.Int32>)", 0.5), Cover("Find", "(System.Int32)", 1.0)]);
+
+        result.Methods[0].Coverage.Should().Be(0.5);
+        result.Methods[1].Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void GenericMethod_MicrosoftTypeParameterListBeforeSignature_TakesItsCoverage()
+    {
+        var result = MethodCoverageMatcher.Match(
+            [Source("GetAsync<T>", "(HttpRequestMessage, CancellationToken)"), Source("GetAsync", "(string)")],
+            [
+                Cover("GetAsync", "<T>(System.Net.Http.HttpRequestMessage, System.Threading.CancellationToken)", 0.75),
+                Cover("GetAsync", "(System.String)", 0.25)
+            ]);
+
+        result.Methods[0].Coverage.Should().Be(0.75);
+        result.Methods[1].Coverage.Should().Be(0.25);
+    }
+
+    [Fact]
+    public void PointerParameterOverload_TakesItsOwnCoverage()
+    {
+        var result = MethodCoverageMatcher.Match(
+            [Source("Read", "(byte*)"), Source("Read", "(int)")],
+            [Cover("Read", "(System.Byte*)", 0.5), Cover("Read", "(System.Int32)", 1.0)]);
+
+        result.Methods[0].Coverage.Should().Be(0.5);
+        result.Methods[1].Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
     public void NullableReferenceAnnotation_DoesNotBlockTheMatch()
     {
         var result = MethodCoverageMatcher.Match(

@@ -70,14 +70,14 @@ public static partial class CoberturaMethodParser
 
         var className = NormalizeClassName(coverage.ClassName);
         var methodName = NormalizeMethodName(coverage.MethodName, className);
-        var signature = NormalizeSignature(coverage.Signature);
+        var signature = NormalizeSignature(StripMethodTypeParameterList(coverage.Signature));
         return $"{className}.{methodName}"
                + MethodKeyHelper.NormalizeSignatureForMatching(signature);
     }
 
-    // The compiler moves async and iterator bodies into Outer/<Method>d__N.MoveNext,
-    // which is where Coverlet reports them. That type has no parameter list, so the key
-    // has no signature and matches only in the name-only pass.
+    // The compiler moves async and iterator bodies into a state machine's MoveNext. Coverlet
+    // names it Outer/<Method>d__N`1, Microsoft's collector Outer.<Method>d__N<T>. That type
+    // has no parameter list, so the key has no signature and matches only in the name-only pass.
     private static bool TryGetStateMachineOwnerKey(string className, string methodName, out string key)
     {
         key = string.Empty;
@@ -93,14 +93,16 @@ public static partial class CoberturaMethodParser
         var method = match.Groups["method"].Value;
 
         var arity = match.Groups["arity"].Value;
-        if (arity.Length > 0)
+        if (arity.StartsWith('`'))
             method += MethodKeyHelper.NormalizeBacktickGenerics(arity);
+        else if (arity.Length > 0)
+            method += ArityPlaceholder(arity);
 
         key = $"{owner}.{method}";
         return true;
     }
 
-    [GeneratedRegex(@"^(?<owner>.+)/<(?<method>[^>]+)>d__\d+(?<arity>`\d+)?$")]
+    [GeneratedRegex(@"^(?<owner>.+)[/.]<(?<method>[^>]+)>d__\d+(?<arity>`\d+|<[^<>]+>)?$")]
     private static partial Regex StateMachineClassRegex();
 
     private static string NormalizeClassName(string className)
@@ -108,8 +110,20 @@ public static partial class CoberturaMethodParser
         // Nested type separator: / → .
         var result = className.Replace('/', '.');
         // Generic arity: `1 → <>, `2 → <,>
-        return MethodKeyHelper.NormalizeBacktickGenerics(result);
+        return NormalizeTypeParameterNames(MethodKeyHelper.NormalizeBacktickGenerics(result));
     }
+
+    // Microsoft's collector writes type parameter names where Coverlet writes arity:
+    // Cache<TKey, TValue> → Cache<,>. Compiler-generated names such as <Get>d__9 follow a
+    // separator, not an identifier, so they are left alone.
+    private static string NormalizeTypeParameterNames(string name) =>
+        TypeParameterListRegex().Replace(name, match => ArityPlaceholder(match.Value));
+
+    private static string ArityPlaceholder(string typeParameterList) =>
+        "<" + new string(',', typeParameterList.Count(c => c == ',')) + ">";
+
+    [GeneratedRegex(@"(?<=\w)<\w+(?:,\s*\w+)*>")]
+    private static partial Regex TypeParameterListRegex();
 
     private static string NormalizeMethodName(string methodName, string normalizedClassName)
     {
@@ -166,6 +180,17 @@ public static partial class CoberturaMethodParser
         return "(" + string.Join(", ", normalized) + ")";
     }
 
+    // Microsoft's collector puts a generic method's type parameters before its parameter
+    // list, <T>(System.String); Coverlet leaves them out.
+    private static string StripMethodTypeParameterList(string signature)
+    {
+        if (!signature.StartsWith('<'))
+            return signature;
+
+        var parameterListStart = signature.IndexOf(">(", StringComparison.Ordinal);
+        return parameterListStart < 0 ? signature : signature[(parameterListStart + 1)..];
+    }
+
     internal static string NormalizeSingleType(string clrType)
     {
         var trimmed = clrType.Trim();
@@ -195,35 +220,47 @@ public static partial class CoberturaMethodParser
         if (ClrToCSharpTypes.TryGetValue(trimmed, out var csharpType))
             return csharpType;
 
-        // Generic types: System.Collections.Generic.List`1<System.String> → List<string>
-        var backtickIdx = trimmed.IndexOf('`');
-        if (backtickIdx >= 0)
-        {
-            var angleIdx = trimmed.IndexOf('<', backtickIdx);
-            if (angleIdx >= 0)
-            {
-                var baseName = trimmed[..backtickIdx];
-                var genericArgs = trimmed[(angleIdx + 1)..^1];
-                var normalizedBase = StripNamespace(baseName);
-                var normalizedArgs = MethodKeyHelper.SplitTypeList(genericArgs).Select(NormalizeSingleType);
-
-                // Nullable<T> → T?
-                if (baseName is "System.Nullable" or "Nullable")
-                {
-                    var innerType = string.Join(", ", normalizedArgs);
-                    return innerType + "?";
-                }
-
-                return normalizedBase + "<" + string.Join(", ", normalizedArgs) + ">";
-            }
-
-            // Backtick without angle brackets (open generic in signature — rare)
-            var baseWithoutArity = trimmed[..backtickIdx];
-            return StripNamespace(baseWithoutArity) + MethodKeyHelper.NormalizeBacktickGenerics(trimmed[backtickIdx..]);
-        }
+        if (TryNormalizeGeneric(trimmed, out var generic))
+            return generic;
 
         // Non-generic, non-primitive: strip namespace
         return StripNamespace(trimmed);
+    }
+
+    private static bool TryNormalizeGeneric(string clrType, out string normalized)
+    {
+        normalized = string.Empty;
+
+        // Generic types: System.Collections.Generic.List`1<System.String> → List<string>.
+        // A backtick without angle brackets is an open generic in a signature (rare).
+        var backtickIdx = clrType.IndexOf('`');
+        if (backtickIdx >= 0)
+        {
+            var angleIdx = clrType.IndexOf('<', backtickIdx);
+            normalized = angleIdx >= 0
+                ? NormalizeConstructedGeneric(clrType[..backtickIdx], clrType[(angleIdx + 1)..^1])
+                : StripNamespace(clrType[..backtickIdx]) + MethodKeyHelper.NormalizeBacktickGenerics(clrType[backtickIdx..]);
+            return true;
+        }
+
+        // Microsoft's collector writes generic types without arity: System.Collections.Generic.List<System.String>
+        var openAngleIdx = clrType.IndexOf('<');
+        if (openAngleIdx <= 0 || !clrType.EndsWith('>'))
+            return false;
+
+        normalized = NormalizeConstructedGeneric(clrType[..openAngleIdx], clrType[(openAngleIdx + 1)..^1]);
+        return true;
+    }
+
+    private static string NormalizeConstructedGeneric(string baseName, string genericArgs)
+    {
+        var normalizedArgs = MethodKeyHelper.SplitTypeList(genericArgs).Select(NormalizeSingleType);
+
+        // Nullable<T> → T?
+        if (baseName is "System.Nullable" or "Nullable")
+            return string.Join(", ", normalizedArgs) + "?";
+
+        return StripNamespace(baseName) + "<" + string.Join(", ", normalizedArgs) + ">";
     }
 
     private static string StripNamespace(string typeName)

@@ -452,6 +452,40 @@ public sealed class MethodCoverageMatcherTests
     }
 
     [Fact]
+    public void AsyncMethod_MicrosoftStateMachineNestedWithADot_IsAttributedToSourceMethod()
+    {
+        var complexity = new[] { MakeComplexity("UpdateAsync", signature: "(int)") };
+        var coverage = new[]
+        {
+            MakeCoverage(
+                "MoveNext",
+                className: "MyApp.Service.<UpdateAsync>d__5",
+                coverage: 1.0)
+        };
+
+        var result = MethodCoverageMatcher.Match(complexity, coverage);
+
+        result.Methods.Single().Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void GenericAsyncMethod_MicrosoftStateMachineTypeParameters_IsAttributedToSourceMethod()
+    {
+        var complexity = new[] { MakeComplexity("Get<TWorkflow, TStatus>", signature: "(int)") };
+        var coverage = new[]
+        {
+            MakeCoverage(
+                "MoveNext",
+                className: "MyApp.Service.<Get>d__9<TWorkflow, TStatus>",
+                coverage: 1.0)
+        };
+
+        var result = MethodCoverageMatcher.Match(complexity, coverage);
+
+        result.Methods.Single().Coverage.Should().Be(1.0);
+    }
+
+    [Fact]
     public void TwoAsyncOverloads_AreNotMergedIntoASingleCoverageValue()
     {
         // No line numbers, so the two state machines cannot be told apart.
